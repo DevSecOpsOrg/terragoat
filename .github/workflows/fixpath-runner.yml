@@ -3,6 +3,8 @@ name: FixPath Security Scanner
 on:
   push:
     branches: [ master ]
+  pull_request:
+    branches: [ master ]
 
 jobs:
   fixpath_fixpath_scanner_unified:
