@@ -1,0 +1,58 @@
+name: FixPath Security Scanner
+
+on:
+  push:
+    branches: [ master ]
+
+jobs:
+  fixpath_fixpath_scanner_unified:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install FixPath Scanner
+        run: |
+          set -eu
+          SCANNER_VERSION="latest"
+          case "$SCANNER_VERSION" in
+            ""|*[!A-Za-z0-9._-]*) echo "Invalid FixPath Scanner version" >&2; exit 1 ;;
+          esac
+          ARCH=$(uname -m)
+          case "$ARCH" in
+            x86_64) ARCH="amd64" ;;
+            aarch64) ARCH="arm64" ;;
+            *) echo "Unsupported FixPath Scanner architecture: $ARCH" >&2; exit 1 ;;
+          esac
+          DOWNLOAD_URL="${{ vars.FIXPATH_URL }}/scanner/download?os=linux&arch=$ARCH"
+          if [ "$SCANNER_VERSION" != "latest" ]; then DOWNLOAD_URL="$DOWNLOAD_URL&version=$SCANNER_VERSION"; fi
+          curl --fail --location --retry 3 --silent --show-error --dump-header fixpath-runner.headers \
+            --header "Authorization: Bearer ${{ secrets.FIXPATH_API_KEY }}" \
+            -o fixpath-runner "$DOWNLOAD_URL"
+          SCANNER_SHA256=$(grep -i '^x-scanner-sha256:' fixpath-runner.headers | head -n 1 | tr -d '\r' | awk '{print $2}')
+          if [ -z "$SCANNER_SHA256" ]; then echo "Backend returned no SHA-256 for the scanner" >&2; exit 1; fi
+          printf '%s  %s\n' "$SCANNER_SHA256" fixpath-runner | sha256sum --check --status -
+          rm -f fixpath-runner.headers
+          chmod +x fixpath-runner
+      - name: Run FixPath Scanner
+        run: |
+          set +u  # GitLab shares one shell with the install step's `set -eu`; unset optional placeholders must expand empty
+          INCLUDE_RULES="${fixpath_include_rules}"
+          EXCLUDE_RULES="${fixpath_exclude_rules}"
+          INCLUDE_PATHS="${fixpath_include_paths}"
+          EXCLUDE_PATHS=""
+          FAIL_ON=""
+          export FIXPATH_API_KEY="${{ secrets.FIXPATH_API_KEY }}"
+          export FIXPATH_AUTH_ENDPOINT="${{ vars.FIXPATH_URL }}/scans/auth"
+          RC=0
+          ./fixpath-runner scan -t "all" "." \
+            --workflow-id "a6e504db93460f3a2a25c48dae6023e4" \
+            ${INCLUDE_RULES:+--include-rules "$INCLUDE_RULES"} \
+            ${EXCLUDE_RULES:+--exclude-rules "$EXCLUDE_RULES"} \
+            ${INCLUDE_PATHS:+--include-paths "$INCLUDE_PATHS"} \
+            ${EXCLUDE_PATHS:+--exclude-paths "$EXCLUDE_PATHS"} \
+            ${FAIL_ON:+--fail-on "$FAIL_ON"} \
+            -o fixpath-report.json || RC=$?
+          if [ -n "$FAIL_ON" ] && [ "$RC" -eq 1 ]; then exit 1; fi
+          exit 0
